@@ -14,6 +14,11 @@ while ($service -and $service.Status -ne 'Stopped' -and (Get-Date) -lt $deadline
     Start-Sleep -Seconds 2
     $service.Refresh()
 }
+% if context.get('paired', False):
+if (-not $service -or $service.Status -ne 'Stopped') {
+    throw 'Ignition redundancy: service did not stop before gateway restore'
+}
+% endif
 
 if (Test-Path $staged) {
     Write-Host "[ IGNITION ] Staging restore of $staged"

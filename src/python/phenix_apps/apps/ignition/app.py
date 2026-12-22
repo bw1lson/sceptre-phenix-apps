@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+from base64 import b64encode
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,9 +12,19 @@ from uuid import uuid4
 from pydantic import BaseModel, Field, IPvAnyAddress, field_validator, model_validator
 
 from phenix_apps.apps import AppBase
+from phenix_apps.apps.ignition.redundancy import (
+    IgnitionMetadata,
+    ManagedGateway,
+    read_manifest,
+    resolve_pairs,
+    same_configuration,
+    validate_gateway,
+    write_manifest,
+)
 from phenix_apps.apps.otsim.points import OutstationPoint, Outstations
 from phenix_apps.common import utils
 from phenix_apps.common.logger import logger
+from phenix_apps.common.metadata import parse_metadata
 
 # Templates
 TEMPLATES_DIR: Final = Path(Path(__file__).parent, "templates")
@@ -476,18 +487,172 @@ class Ignition(AppBase):
     def pre_start(self) -> None:
         logger.info(f"Starting user application: {self.name}")
 
+        gateways = self.extract_nodes_type(GATEWAY_TYPE)
+        redundancy = self._prepare_redundancy(gateways)
         perspective_gateways: dict[str, PerspectiveConfig] = {}
-        for gateway in self.extract_nodes_type(GATEWAY_TYPE):
-            cfg = self._configure_gateway(gateway)
+        for gateway in gateways:
+            cfg = self._configure_gateway(
+                gateway, paired=gateway.hostname in redundancy
+            )
             if cfg and cfg.perspective:
                 perspective_gateways[gateway.hostname] = cfg.perspective
+
+        for item in redundancy.values():
+            self._inject_redundancy(item)
+        if redundancy or self._redundancy_manifest.exists():
+            write_manifest(self._redundancy_manifest, redundancy)
 
         for client in self.extract_nodes_type(PERSPECTIVE_TYPE):
             self._configure_perspective_client(client, perspective_gateways)
 
         logger.info(f"Started user application: {self.name}")
 
-    def _configure_gateway(self, gateway) -> IgnitionHostConfig | None:
+    @property
+    def _redundancy_manifest(self) -> Path:
+        return Path(self.app_dir, "redundancy.json")
+
+    def _prepare_redundancy(self, gateways) -> dict[str, ManagedGateway]:
+        config = parse_metadata(IgnitionMetadata, self.metadata, self.name, "app")
+        by_name = {host.hostname: host for host in gateways}
+        desired = resolve_pairs(config, by_name)
+        for pair in config.redundancy:
+            backup = IgnitionHostConfig(**by_name[pair.backup].metadata)
+            if (
+                backup.gwbk
+                or backup.connected_rtus
+                or backup.perspective
+                or backup.api
+                or backup.historian
+            ):
+                raise ValueError(
+                    f"ignition redundancy backup '{pair.backup}' must not have "
+                    "gwbk, connected_rtus, perspective, api, or historian; "
+                    "configure the master and let native redundancy synchronize"
+                )
+
+        for name, previous in read_manifest(self._redundancy_manifest).items():
+            if name in desired:
+                continue
+            node = self.extract_node(name)
+            if not node:
+                continue
+            # Cleanup must also work for former members removed from app hosts.
+            validate_gateway(node)
+            desired[name] = previous.model_copy(
+                update={
+                    "role": "Independent",
+                    "peer": None,
+                    "peer_ip": None,
+                    "run_id": uuid4(),
+                }
+            )
+        return desired
+
+    def _inject_redundancy(self, desired: ManagedGateway) -> None:
+        host_dir = Path(self.app_dir, desired.hostname)
+        host_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("ignition-redundancy.ps1", "ignition-redundancy-check.ps1"):
+            script = host_dir / name
+            shutil.copyfile(TEMPLATES_DIR / name, script)
+            self.add_inject(
+                hostname=desired.hostname,
+                inject={"src": script.as_posix(), "dst": f"/phenix/{name}"},
+            )
+        self._inject_script(
+            desired.hostname,
+            host_dir,
+            WINDOWS,
+            "99-ignition-redundancy",
+            desired_b64=b64encode(desired.model_dump_json().encode()).decode(),
+        )
+
+    def post_start(self) -> None:
+        saved = read_manifest(self._redundancy_manifest)
+        if not saved:
+            return
+        config = parse_metadata(IgnitionMetadata, self.metadata, self.name, "app")
+        current = resolve_pairs(
+            config, {h.hostname: h for h in self.extract_nodes_type(GATEWAY_TYPE)}
+        )
+        if not same_configuration(current, saved):
+            raise ValueError(
+                "ignition redundancy YAML changed after pre-start; rerun pre-start"
+            )
+        if self.dryrun:
+            logger.info("Dry run: skipping ignition redundancy guest readiness")
+            return
+        for item in saved.values():
+            command = (
+                "powershell.exe -NoProfile -NonInteractive -File "
+                "C:/phenix/ignition-redundancy-check.ps1 "
+                f"-RunId {item.run_id} -Timeout {item.timeout} "
+                f"-PollInterval {item.poll_interval}"
+            )
+            try:
+                with utils.mm_cc_filter(self.mm, f"name={item.hostname}"):
+                    result = utils.mm_exec_wait(
+                        self.mm,
+                        item.hostname,
+                        command,
+                        timeout=item.timeout + item.request_timeout,
+                        poll_rate=item.poll_interval,
+                        client_grace=item.timeout,
+                    )
+            except RuntimeError as error:
+                raise RuntimeError(
+                    f"ignition redundancy '{item.hostname}': readiness check failed"
+                ) from error
+            try:
+                status = json.loads(result["stdout"])
+            except (ValueError, KeyError) as error:
+                raise RuntimeError(
+                    f"ignition redundancy '{item.hostname}': missing startup result"
+                ) from error
+            expected = "removed" if item.role == "Independent" else "ready"
+            if (
+                result["exitcode"] != 0
+                or not isinstance(status, dict)
+                or status.get("run_id") != str(item.run_id)
+                or status.get("status") != expected
+                or status.get("hostname") != item.hostname
+                or status.get("role") != item.role
+            ):
+                step = (
+                    status.get("step", "startup")
+                    if isinstance(status, dict)
+                    else "startup"
+                )
+                raise RuntimeError(
+                    f"ignition redundancy '{item.hostname}': setup failed at {step}"
+                )
+            logger.info(f"ignition redundancy '{item.hostname}': {expected}")
+        for item in saved.values():
+            if item.role != "Independent":
+                continue
+            node = self.extract_node(item.hostname)
+            if node:
+                owned = {
+                    "/phenix/ignition-redundancy.ps1": "ignition-redundancy.ps1",
+                    "/phenix/ignition-redundancy-check.ps1": "ignition-redundancy-check.ps1",
+                    WINDOWS.script_dst(
+                        "99-ignition-redundancy"
+                    ): "99-ignition-redundancy.ps1",
+                }
+                node["injections"] = [
+                    inject
+                    for inject in node.get("injections") or []
+                    if inject.get("dst") not in owned
+                    or inject.get("src")
+                    != str(Path(self.app_dir, item.hostname, owned[inject["dst"]]))
+                ]
+        write_manifest(
+            self._redundancy_manifest,
+            {name: item for name, item in saved.items() if item.role != "Independent"},
+        )
+
+    def _configure_gateway(
+        self, gateway, paired: bool = False
+    ) -> IgnitionHostConfig | None:
         hostname = gateway.hostname
         cfg = IgnitionHostConfig(**gateway.metadata)
         layout = guest_layout(gateway)
@@ -497,6 +662,7 @@ class Ignition(AppBase):
             and not cfg.gwbk
             and not cfg.api
             and not cfg.historian
+            and not paired
         ):
             logger.warning(
                 f"'{hostname}' has no connected_rtus, api, historian, or gwbk; skipping"
@@ -547,7 +713,7 @@ class Ignition(AppBase):
                 self._write_api(hostname, host_dir, layout, cfg.api)
 
         # stops the gateway, stages any gwbk restore and starts the service again
-        self._inject_script(hostname, host_dir, layout, "98-ignition")
+        self._inject_script(hostname, host_dir, layout, "98-ignition", paired=paired)
 
         return cfg
 

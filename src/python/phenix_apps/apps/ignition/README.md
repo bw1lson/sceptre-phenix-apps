@@ -68,6 +68,63 @@ spec:
               # connected_gateway: OT-scada   # only needed with >1 HMI gateway
 ```
 
+### Redundant pairs (Windows, Ignition 8.3)
+
+Declare pairs in **app metadata**, keeping both machines in `hosts`. Configure
+RTUs/projects or `gwbk` on the master only; native Ignition synchronization
+populates the backup. Standby is Cold.
+
+```yaml
+- name: ignition
+  metadata:
+    redundancy:
+      - master: OT-scada
+        backup: OT-scada-backup
+        master_interface: eth0
+        backup_interface: eth0
+  hosts:
+    - hostname: OT-scada
+      metadata:
+        type: gateway
+        connected_rtus: [rtu-1]
+    - hostname: OT-scada-backup
+      metadata:
+        type: gateway
+```
+
+| Pair field | Default | Description |
+|------------|---------|-------------|
+| `master`, `backup` | required | Distinct, existing Windows gateway hosts. A host belongs to one pair. |
+| `master_interface`, `backup_interface` | sole addressed Ethernet NIC | Required with multiple addressed NICs. |
+| `port` | `8060` | TLS Gateway Network port; both gateways must already listen here. |
+| `web_port` | `8088` | Existing HTTP gateway-info port, reachable between peers; no new rule is added for this port. |
+| `timeout` | `300` | Setup deadline in seconds, including the initial backup synchronization restart. |
+| `poll_interval`, `request_timeout` | `2`, `5` | Retry interval and individual network-request timeout, in seconds. |
+
+Requires commissioned, injectable gateways with compatible redundancy licensing,
+correct clocks, and Gateway Network `securityPolicy: ApprovedOnly`. The app
+retains that policy, requires SSL/two-way authentication, and adds peer-IP-scoped
+inbound/outbound Windows firewall rules. Backup RTU access through router ACLs
+remains the experiment author's responsibility.
+
+Startup applies native settings after any master restore, replaces the backup
+UUID once per VM instance, and preserves/repairs it on subsequent starts. Only
+pending certificates matching the certificate presented at the selected peer's
+TLS endpoint are approved; only that peer's incoming connection is approved on
+the master. This is automated trust without fingerprint pinning, not
+cryptographic verification of the peer's identity.
+
+Removing/changing a pair reconciles previously managed roles, incoming
+connections, and firewall rules at the next start. Certificates and unrelated
+configuration are retained; VMs are not deleted. Keep the ignition app present
+for reconciliation. Do not discard its `ignition/redundancy.json` manifest.
+
+`post-start` performs a read-only miniccc result check; injected scripts alone
+are not success. Failures name the host and step. Guest details are in
+`C:\phenix\ignition-redundancy-status.json` and startup output. A timeout requires
+checking peer reachability, pending/duplicate connections, and native
+redundancy synchronization. No failover drill is performed.
+
 ### `type: gateway`
 
 | Option           | Default   | Description                                                                  |
