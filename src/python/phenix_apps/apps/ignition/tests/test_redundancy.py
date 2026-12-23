@@ -70,6 +70,9 @@ def configure_app(app, **backup_config):
         {"port": 0},
         {"timeout": 0},
         {"timeout": "300"},
+        {"client_grace": 0},
+        {"client_grace": "600"},
+        {"client_grace": True},
         {"poll_interval": 0},
         {"web_port": 65536},
         {"master": "../unsafe"},
@@ -289,6 +292,32 @@ def test_post_start_reads_results_without_certificate_transfer(mock_app, mocker)
         "ignition-redundancy-check.ps1" in call.args[2]
         for call in execute.call_args_list
     )
+    assert all(call.kwargs["client_grace"] == 600 for call in execute.call_args_list)
+
+
+def test_post_start_uses_separate_configured_client_grace(mock_app, mocker):
+    configure_app(mock_app)
+    mock_app.metadata = Box(metadata(timeout=40, client_grace=900))
+    mock_app.pre_start()
+    mock_app.dryrun = False
+    execute = guest_results(mock_app, mocker)
+    mock_app.post_start()
+    assert all(
+        call.kwargs["client_grace"] == 900 and call.kwargs["timeout"] == 45
+        for call in execute.call_args_list
+    )
+
+
+def test_legacy_manifest_without_client_grace_loads(mock_app):
+    configure_app(mock_app)
+    mock_app.pre_start()
+    path = mock_app._redundancy_manifest
+    entries = json.loads(path.read_text())
+    for entry in entries:
+        entry.pop("client_grace")
+    path.write_text(json.dumps(entries))
+    assert all(item.client_grace == 600 for item in read_manifest(path).values())
+    assert mock_app.post_start() is None
 
 
 @pytest.mark.parametrize(
@@ -311,10 +340,11 @@ def test_post_start_rejects_stale_or_failed_results(mock_app, mocker, changes):
     assert len(read_manifest(mock_app._redundancy_manifest)) == 2
 
 
-def test_changed_yaml_cannot_verify_old_bootstrap(mock_app):
+@pytest.mark.parametrize("changes", [{"timeout": 400}, {"client_grace": 900}])
+def test_changed_yaml_cannot_verify_old_bootstrap(mock_app, changes):
     configure_app(mock_app)
     mock_app.pre_start()
-    mock_app.metadata = Box(metadata(timeout=400))
+    mock_app.metadata = Box(metadata(**changes))
     with pytest.raises(ValueError, match="changed after pre-start"):
         mock_app.post_start()
 

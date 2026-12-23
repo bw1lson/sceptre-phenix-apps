@@ -596,7 +596,7 @@ class Ignition(AppBase):
                         command,
                         timeout=item.timeout + item.request_timeout,
                         poll_rate=item.poll_interval,
-                        client_grace=item.timeout,
+                        client_grace=item.client_grace,
                     )
             except RuntimeError as error:
                 raise RuntimeError(

@@ -19,6 +19,7 @@ class RedundancyPair(MetadataBlock):
     backup_interface: Interface | None = None
     port: Annotated[int, Field(ge=1, le=65535)] = 8060
     timeout: Annotated[int, Field(ge=1)] = 300
+    client_grace: Annotated[int, Field(ge=1)] = 600
     poll_interval: Annotated[int, Field(ge=1)] = 2
     request_timeout: Annotated[int, Field(ge=1)] = 5
     web_port: Annotated[int, Field(ge=1, le=65535)] = 8088
@@ -50,6 +51,7 @@ class ManagedGateway(BaseModel):
     peer_ip: str | None = None
     port: Annotated[int, Field(ge=1, le=65535)] = 8060
     timeout: Annotated[int, Field(ge=1)] = 300
+    client_grace: Annotated[int, Field(ge=1)] = 600
     poll_interval: Annotated[int, Field(ge=1)] = 2
     request_timeout: Annotated[int, Field(ge=1)] = 5
     web_port: Annotated[int, Field(ge=1, le=65535)] = 8088
@@ -124,6 +126,7 @@ def resolve_pairs(
                 peer_ip=addresses[1 - index],
                 port=pair.port,
                 timeout=pair.timeout,
+                client_grace=pair.client_grace,
                 poll_interval=pair.poll_interval,
                 request_timeout=pair.request_timeout,
                 web_port=pair.web_port,
