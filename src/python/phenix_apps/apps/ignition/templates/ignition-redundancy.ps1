@@ -49,7 +49,7 @@ function Assert-PhenixIgnitionStopped {
 }
 
 function Set-PhenixProperty($Xml, $Name, $Value) {
-    $entry = @($Xml.properties.entry | Where-Object { $_.GetAttribute('key') -eq $Name })
+    $entry = @($Xml.properties.entry | Where-Object { $_ -and $_.GetAttribute('key') -eq $Name })
     if ($entry.Count -gt 1) { throw 'Duplicate native redundancy property' }
     if ($entry.Count -eq 0) {
         $item = $Xml.CreateElement('entry')
@@ -70,6 +70,18 @@ function Set-PhenixRedundancySettings($Data, $Desired) {
         $xml.LoadXml('<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE properties SYSTEM "http://java.sun.com/dtd/properties.dtd"><properties/>')
     }
     if ($xml.DocumentElement.Name -ne 'properties') { throw 'Invalid native redundancy.xml' }
+    $doctype = $xml.DocumentType
+    $propertiesDtd = 'http://java.sun.com/dtd/properties.dtd'
+    if ($doctype -and ($doctype.Name -ne 'properties' -or $doctype.SystemId -ne $propertiesDtd -or $doctype.PublicId -or $doctype.InternalSubset)) {
+        throw 'Invalid native redundancy.xml DOCTYPE'
+    }
+    # Java properties reject an empty internal DTD subset; PowerShell $null becomes an empty string here.
+    $nativeDoctype = $xml.CreateDocumentType('properties', [NullString]::Value, $propertiesDtd, [NullString]::Value)
+    if ($doctype) {
+        $xml.ReplaceChild($nativeDoctype, $doctype) | Out-Null
+    } else {
+        $xml.InsertBefore($nativeDoctype, $xml.DocumentElement) | Out-Null
+    }
     Set-PhenixProperty $xml 'redundancy.noderole' $Desired.role
     Set-PhenixProperty $xml 'redundancy.gan.host' ''
     if ($Desired.role -eq 'Independent') {
@@ -241,7 +253,7 @@ function Find-PhenixIncoming($Data, $PeerName) {
         if (-not (Test-Path -LiteralPath $path)) { continue }
         $config = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
         $id = ([string]$config.connectionId).Split('|')
-        if ($id.Count -ne 2 -or $id[0] -ne $PeerName) { continue }
+        if ($id.Count -ne 2 -or ($id[0] -ne $PeerName -and $id[0] -ne ($PeerName + '-backup'))) { continue }
         $uuid = [Guid]::Empty
         if (-not [Guid]::TryParse($id[1], [ref]$uuid) -or $uuid -eq [Guid]::Empty -or $id[1] -eq $ownUuid) {
             throw 'Incoming peer has an invalid or duplicate Gateway Network UUID'

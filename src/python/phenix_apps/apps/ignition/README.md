@@ -119,6 +119,8 @@ pending certificates matching the certificate presented at the selected peer's
 TLS endpoint are approved; only that peer's incoming connection is approved on
 the master. This is automated trust without fingerprint pinning, not
 cryptographic verification of the peer's identity.
+Incoming connections match the peer platform name or its `-backup` form;
+multiple matching connections are rejected instead of automatically approved.
 
 Removing/changing a pair reconciles previously managed roles, incoming
 connections, and firewall rules at the next start. Certificates and unrelated
@@ -130,6 +132,8 @@ are not success. Failures name the host and step. Guest details are in
 `C:\phenix\ignition-redundancy-status.json` and startup output. A timeout requires
 checking peer reachability, pending/duplicate connections, and native
 redundancy synchronization. No failover drill is performed.
+`Invalid native redundancy.xml DOCTYPE` means the gateway's properties document
+uses an unexpected DTD; inspect and repair it before retrying.
 
 ### `type: gateway`
 

@@ -492,6 +492,8 @@ $xmlPath=Join-Path $root 'redundancy.xml'
 [IO.File]::WriteAllText($xmlPath,'<?xml version="1.0"?><!DOCTYPE properties SYSTEM "http://java.sun.com/dtd/properties.dtd"><properties><entry key="unrelated">keep</entry></properties>')
 $desired=[pscustomobject]@{role='Backup';local_ip='192.0.2.2';peer_ip='192.0.2.1';port=8060}
 Set-PhenixRedundancySettings $root $desired
+$text=Get-Content $xmlPath -Raw
+if($text -notmatch '<!DOCTYPE properties SYSTEM "http://java.sun.com/dtd/properties.dtd">'){throw 'Invalid Java properties DOCTYPE'}
 $xml=[xml](Get-Content $xmlPath -Raw)
 $values=@{}
 foreach($entry in $xml.properties.entry){$values[$entry.key]=$entry.InnerText}
@@ -505,6 +507,46 @@ $xml=[xml](Get-Content $xmlPath -Raw)
 $role=$xml.properties.entry|Where-Object{$_.key -eq 'redundancy.noderole'}
 $hostEntry=$xml.properties.entry|Where-Object{$_.key -eq 'redundancy.gan.host'}
 if($role.InnerText -ne 'Independent' -or $hostEntry.InnerText -ne ''){throw 'Pair was not removed'}
+if((Get-Content $xmlPath -Raw) -notmatch '<!DOCTYPE properties SYSTEM "http://java.sun.com/dtd/properties.dtd">'){throw 'Invalid DOCTYPE on retry'}
+'OK'
+""",
+        tmp_path,
+    )
+    assert output == "OK"
+
+
+def test_windows_native_settings_create_java_properties_document(powershell, tmp_path):
+    output = run_powershell(
+        powershell,
+        r"""
+function Get-Service { [pscustomobject]@{Status='Stopped'} }
+$desired=[pscustomobject]@{role='Independent'}
+Set-PhenixRedundancySettings $root $desired
+$text=Get-Content (Join-Path $root 'redundancy.xml') -Raw
+if($text -notmatch '<!DOCTYPE properties SYSTEM "http://java.sun.com/dtd/properties.dtd">'){throw 'Invalid Java properties DOCTYPE'}
+if(([xml]$text).properties.entry[0].InnerText -ne 'Independent'){throw 'Wrong role'}
+'OK'
+""",
+        tmp_path,
+    )
+    assert output == "OK"
+
+
+def test_windows_native_settings_reject_unexpected_doctype(powershell, tmp_path):
+    output = run_powershell(
+        powershell,
+        r"""
+function Get-Service { [pscustomobject]@{Status='Stopped'} }
+$path=Join-Path $root 'redundancy.xml'
+$original='<?xml version="1.0"?><!DOCTYPE properties SYSTEM "http://example.invalid/unexpected.dtd"><properties/>'
+[IO.File]::WriteAllText($path,$original)
+try {
+    Set-PhenixRedundancySettings $root ([pscustomobject]@{role='Independent'})
+    throw 'Unexpected DOCTYPE accepted'
+} catch {
+    if($_.Exception.Message -notmatch 'Invalid native redundancy.xml DOCTYPE'){throw}
+}
+if([IO.File]::ReadAllText($path) -ne $original){throw 'Invalid document changed'}
 'OK'
 """,
         tmp_path,
@@ -523,7 +565,7 @@ $gan=Join-Path $root 'config/local/ignition/gateway-network'
 New-Item -ItemType Directory -Path $gan -Force|Out-Null
 [IO.File]::WriteAllText((Join-Path $gan 'uuid.txt'),[Guid]::NewGuid().ToString())
 $incomingRoot=Join-Path $root 'config/resources/core/ignition/gateway-network-incoming'
-foreach($name in @('peer','unrelated')){
+foreach($name in @('peer-backup','peer-backup-other')){
     $dir=Join-Path $incomingRoot $name
     New-Item -ItemType Directory -Path $dir -Force|Out-Null
     Write-PhenixJson (Join-Path $dir 'config.json') @{connectionId=($name+'|'+[Guid]::NewGuid());securityStatus='PendingApproval';other='keep'}
@@ -532,7 +574,7 @@ $incoming=Find-PhenixIncoming $root 'peer'
 Approve-PhenixIncoming $incoming
 $approved=Get-Content $incoming.path -Raw|ConvertFrom-Json
 if($approved.securityStatus -ne 'Approved' -or $approved.other -ne 'keep'){throw 'Approval failed'}
-$unrelatedPath=Join-Path $incomingRoot 'unrelated/config.json'
+$unrelatedPath=Join-Path $incomingRoot 'peer-backup-other/config.json'
 if((Get-Content $unrelatedPath -Raw|ConvertFrom-Json).securityStatus -ne 'PendingApproval'){throw 'Unrelated peer approved'}
 $duplicate=Join-Path $incomingRoot 'duplicate'
 New-Item -ItemType Directory -Path $duplicate|Out-Null
@@ -541,6 +583,8 @@ try {Find-PhenixIncoming $root 'peer'|Out-Null;throw 'Ambiguity ignored'} catch 
 Remove-PhenixIncoming $root @([pscustomobject]@{id=$incoming.id;connection_id=$approved.connectionId})
 if(Test-Path $incoming.path){throw 'Managed peer not removed'}
 if(-not(Test-Path $unrelatedPath)){throw 'Unrelated peer removed'}
+$legacy=Find-PhenixIncoming $root 'peer'
+if($legacy.id -ne 'duplicate'){throw 'Exact peer name not matched'}
 'OK'
 """,
         tmp_path,
