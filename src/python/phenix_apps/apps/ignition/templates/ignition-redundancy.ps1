@@ -19,7 +19,7 @@ function Get-PhenixGatewayInfo($Address, $Desired, $Deadline) {
     if ($content -is [byte[]]) { $content = [Text.Encoding]::UTF8.GetString($content) }
     $info = @{}
     foreach ($entry in $content.Split(';')) {
-        $parts = $entry.Split(@('='), 2)
+        $parts = $entry.Split([char[]]@('='), 2)
         if ($parts.Count -eq 2) {
             if ($info.ContainsKey($parts[0])) { throw 'Ambiguous native gateway-info response' }
             $info[$parts[0]] = $parts[1]

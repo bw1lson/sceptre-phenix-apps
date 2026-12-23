@@ -394,9 +394,9 @@ def test_manifest_roundtrip_and_duplicate_rejection(tmp_path):
 
 @pytest.fixture
 def powershell():
-    executable = shutil.which("pwsh")
+    executable = shutil.which("powershell.exe") or shutil.which("pwsh")
     if not executable:
-        pytest.skip("pwsh is required for offline Windows helper tests")
+        pytest.skip("PowerShell is required for offline Windows helper tests")
     return executable
 
 
@@ -596,11 +596,21 @@ def test_windows_gateway_info_decodes_native_binary_response(powershell, tmp_pat
         powershell,
         r"""
 function Invoke-WebRequest {
-    [pscustomobject]@{Content=[Text.Encoding]::UTF8.GetBytes('ContextStatus=RUNNING;Version=8.3.1;PlatformName=peer;RedundancyStatus=Backup;RedundantState=Good;RedundantNodeActiveStatus=Cold;')}
+    [pscustomobject]@{Content=[Text.Encoding]::UTF8.GetBytes($script:response)}
 }
 $desired=[pscustomobject]@{request_timeout=5;web_port=8088}
+$script:response='ContextStatus=RUNNING;Version=8.3.1;PlatformName=peer=test;RedundancyStatus=Backup;RedundantState=Good;RedundantNodeActiveStatus=Cold;'
 $info=Get-PhenixGatewayInfo 'localhost' $desired ([DateTime]::UtcNow.AddSeconds(30))
-if($info.RedundancyStatus -ne 'Backup' -or $info.PlatformName -ne 'peer'){throw 'Native status was not decoded'}
+if($info.RedundancyStatus -ne 'Backup' -or $info.PlatformName -ne 'peer=test'){throw 'Native status was not decoded'}
+foreach($case in @(
+    @{response='ContextStatus=RUNNING;Version=8.3.1;ContextStatus=RUNNING';error='Ambiguous native gateway-info response'},
+    @{response='Version=8.3.1';error='Invalid native gateway-info response'},
+    @{response='ContextStatus=RUNNING;Version=8.1.1';error='Ignition redundancy requires Ignition 8.3'}
+)) {
+    $script:response=$case.response
+    try { Get-PhenixGatewayInfo 'localhost' $desired ([DateTime]::UtcNow.AddSeconds(30)); throw 'Expected an error' }
+    catch { if($_.Exception.Message -ne $case.error){throw} }
+}
 'OK'
 """,
         tmp_path,
