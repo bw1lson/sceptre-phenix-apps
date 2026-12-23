@@ -594,7 +594,7 @@ class Ignition(AppBase):
                         self.mm,
                         item.hostname,
                         command,
-                        timeout=item.timeout + item.request_timeout,
+                        timeout=item.timeout + item.poll_interval + item.command_grace,
                         poll_rate=item.poll_interval,
                         client_grace=item.client_grace,
                     )

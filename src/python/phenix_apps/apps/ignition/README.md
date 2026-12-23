@@ -100,10 +100,12 @@ populates the backup. Standby is Cold.
 | `web_port` | `8088` | Existing HTTP gateway-info port, reachable between peers; no new rule is added for this port. |
 | `timeout` | `300` | Setup deadline in seconds, including the initial backup synchronization restart. |
 | `client_grace` | `600` | Seconds allowed for miniccc registration or a disconnect; the command response timeout still applies. |
+| `command_grace` | `60` | Additional seconds for readiness-command delivery, startup and response, beyond the guest check timeout and one polling interval. |
 | `poll_interval`, `request_timeout` | `2`, `5` | Retry interval and individual network-request timeout, in seconds. |
 
 The guest setup deadline starts when its injected bootstrap runs; increasing
-`client_grace` does not extend it.
+`client_grace` or `command_grace` does not extend it. The host waits up to
+`timeout + poll_interval + command_grace` seconds for the readiness command.
 
 Requires commissioned, injectable gateways with compatible redundancy licensing,
 correct clocks, and Gateway Network `securityPolicy: ApprovedOnly`. The app
